@@ -1,180 +1,190 @@
 const fileInput = document.getElementById("fileInput");
-const processBtn = document.getElementById("processBtn");
+const uploadBtn = document.getElementById("uploadBtn");
+const prevBtn = document.getElementById("prevBtn");
+const nextBtn = document.getElementById("nextBtn");
+const saveBtn = document.getElementById("saveBtn");
 const downloadBtn = document.getElementById("downloadBtn");
-const eraseBtn = document.getElementById("eraseBtn");
-const restoreBtn = document.getElementById("restoreBtn");
-const brushSize = document.getElementById("brushSize");
+const pageLabel = document.getElementById("pageLabel");
 const statusEl = document.getElementById("status");
-const canvas = document.getElementById("previewCanvas");
-const ctx = canvas.getContext("2d");
+const pageImage = document.getElementById("pageImage");
+const overlay = document.getElementById("overlay");
+const selectedMeta = document.getElementById("selectedMeta");
+const editText = document.getElementById("editText");
+const applyEditBtn = document.getElementById("applyEditBtn");
 
 let selectedFile = null;
-let originalImageData = null;
-let maskImageData = null;
-let drawing = false;
-let mode = "erase";
+let docId = null;
+let totalPages = 0;
+let currentPage = 1;
+let pageSpans = [];
+let selectedSpanId = null;
+const edits = new Map();
 
 function setStatus(text) {
   statusEl.textContent = text;
 }
 
-function decodeBase64Image(base64) {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = reject;
-    img.src = `data:image/png;base64,${base64}`;
-  });
-}
-
-async function loadAndRender(payload) {
-  const [originalImg, maskImg] = await Promise.all([
-    decodeBase64Image(payload.original_png),
-    decodeBase64Image(payload.mask_png),
-  ]);
-
-  canvas.width = payload.width;
-  canvas.height = payload.height;
-
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(originalImg, 0, 0);
-  originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-
-  const off = document.createElement("canvas");
-  off.width = payload.width;
-  off.height = payload.height;
-  const offCtx = off.getContext("2d");
-  offCtx.drawImage(maskImg, 0, 0);
-  maskImageData = offCtx.getImageData(0, 0, off.width, off.height);
-
-  applyMaskAndRender();
-  downloadBtn.disabled = false;
-}
-
-function applyMaskAndRender() {
-  if (!originalImageData || !maskImageData) return;
-
-  const composed = new ImageData(
-    new Uint8ClampedArray(originalImageData.data),
-    canvas.width,
-    canvas.height,
-  );
-
-  for (let i = 0; i < composed.data.length; i += 4) {
-    composed.data[i + 3] = maskImageData.data[i];
-  }
-
-  ctx.putImageData(composed, 0, 0);
-}
-
-function paintMask(canvasX, canvasY) {
-  if (!maskImageData) return;
-
-  const radius = Number(brushSize.value);
-  const { width, height, data } = maskImageData;
-
-  const minX = Math.max(0, Math.floor(canvasX - radius));
-  const maxX = Math.min(width - 1, Math.ceil(canvasX + radius));
-  const minY = Math.max(0, Math.floor(canvasY - radius));
-  const maxY = Math.min(height - 1, Math.ceil(canvasY + radius));
-
-  for (let y = minY; y <= maxY; y += 1) {
-    for (let x = minX; x <= maxX; x += 1) {
-      const dx = x - canvasX;
-      const dy = y - canvasY;
-      if (dx * dx + dy * dy > radius * radius) continue;
-
-      const idx = (y * width + x) * 4;
-      const value = mode === "erase" ? 0 : 255;
-      data[idx] = value;
-      data[idx + 1] = value;
-      data[idx + 2] = value;
-      data[idx + 3] = 255;
-    }
-  }
-
-  applyMaskAndRender();
-}
-
-function getCanvasPoint(event) {
-  const rect = canvas.getBoundingClientRect();
-  const scaleX = canvas.width / rect.width;
-  const scaleY = canvas.height / rect.height;
-  return {
-    x: (event.clientX - rect.left) * scaleX,
-    y: (event.clientY - rect.top) * scaleY,
-  };
+function updateNavState() {
+  prevBtn.disabled = !docId || currentPage <= 1;
+  nextBtn.disabled = !docId || currentPage >= totalPages;
+  saveBtn.disabled = !docId || edits.size === 0;
+  downloadBtn.disabled = !docId;
+  pageLabel.textContent = docId ? `Page ${currentPage} / ${totalPages}` : "Page - / -";
 }
 
 fileInput.addEventListener("change", () => {
   selectedFile = fileInput.files[0] || null;
-  processBtn.disabled = !selectedFile;
-  downloadBtn.disabled = true;
-  setStatus(selectedFile ? `Selected: ${selectedFile.name}` : "Choose an image to begin.");
+  uploadBtn.disabled = !selectedFile;
+  setStatus(selectedFile ? `Selected: ${selectedFile.name}` : "Choose a PDF to begin.");
 });
 
-processBtn.addEventListener("click", async () => {
+uploadBtn.addEventListener("click", async () => {
   if (!selectedFile) return;
-  setStatus("Removing background... (first run may download model weights)");
-  processBtn.disabled = true;
+  setStatus("Uploading PDF and extracting text spans...");
+  uploadBtn.disabled = true;
 
   const form = new FormData();
   form.append("file", selectedFile);
 
   try {
-    const res = await fetch("/api/remove", { method: "POST", body: form });
+    const res = await fetch("/api/pdf/upload", { method: "POST", body: form });
+    const data = await res.json();
     if (!res.ok) {
-      throw new Error((await res.json()).detail || "Background removal failed");
+      throw new Error(data.detail || "Upload failed");
     }
-    const payload = await res.json();
-    await loadAndRender(payload);
-    setStatus("Done. Use brush tools to refine edges, then download PNG.");
+
+    docId = data.doc_id;
+    totalPages = data.pages;
+    currentPage = 1;
+    edits.clear();
+    await loadPage(currentPage);
+    setStatus("PDF loaded. Click a highlighted text block to edit.");
   } catch (err) {
     setStatus(`Error: ${err.message}`);
   } finally {
-    processBtn.disabled = false;
+    uploadBtn.disabled = false;
+    updateNavState();
   }
 });
 
-function setMode(nextMode) {
-  mode = nextMode;
-  eraseBtn.classList.toggle("active", nextMode === "erase");
-  restoreBtn.classList.toggle("active", nextMode === "restore");
+async function loadPage(pageNo) {
+  const res = await fetch(`/api/pdf/${docId}/page/${pageNo}`);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || "Failed to load page");
+
+  pageImage.src = `data:image/png;base64,${data.image_png}`;
+  pageSpans = data.spans;
+  selectedSpanId = null;
+  selectedMeta.textContent = "No text selected.";
+  editText.value = "";
+  editText.disabled = true;
+  applyEditBtn.disabled = true;
+
+  await new Promise((resolve) => {
+    pageImage.onload = resolve;
+  });
+
+  overlay.style.width = `${pageImage.clientWidth}px`;
+  overlay.style.height = `${pageImage.clientHeight}px`;
+  renderBoxes();
+  updateNavState();
 }
 
-eraseBtn.addEventListener("click", () => setMode("erase"));
-restoreBtn.addEventListener("click", () => setMode("restore"));
+function renderBoxes() {
+  overlay.innerHTML = "";
+  if (!pageSpans.length) return;
 
-canvas.addEventListener("mousedown", (event) => {
-  if (!maskImageData) return;
-  drawing = true;
-  const p = getCanvasPoint(event);
-  paintMask(p.x, p.y);
+  const naturalW = pageImage.naturalWidth;
+  const naturalH = pageImage.naturalHeight;
+  const scaleX = pageImage.clientWidth / naturalW;
+  const scaleY = pageImage.clientHeight / naturalH;
+
+  pageSpans.forEach((span) => {
+    const [x0, y0, x1, y1] = span.bbox;
+    const box = document.createElement("div");
+    box.className = "text-box";
+    if (selectedSpanId === span.span_id) box.classList.add("selected");
+
+    box.style.left = `${x0 * scaleX}px`;
+    box.style.top = `${y0 * scaleY}px`;
+    box.style.width = `${Math.max(8, (x1 - x0) * scaleX)}px`;
+    box.style.height = `${Math.max(8, (y1 - y0) * scaleY)}px`;
+
+    box.addEventListener("click", () => selectSpan(span.span_id));
+    overlay.appendChild(box);
+  });
+}
+
+function selectSpan(spanId) {
+  selectedSpanId = spanId;
+  renderBoxes();
+
+  const span = pageSpans.find((s) => s.span_id === spanId);
+  if (!span) return;
+
+  const editKey = `${currentPage}:${spanId}`;
+  editText.value = edits.get(editKey) ?? span.text;
+  editText.disabled = false;
+  applyEditBtn.disabled = false;
+  selectedMeta.textContent = `Page ${currentPage}, span #${spanId}, font ${span.font}, size ${span.size.toFixed(1)}`;
+}
+
+applyEditBtn.addEventListener("click", () => {
+  if (selectedSpanId == null) return;
+  const key = `${currentPage}:${selectedSpanId}`;
+  edits.set(key, editText.value);
+  saveBtn.disabled = false;
+  setStatus(`Stored edit for page ${currentPage}, span #${selectedSpanId}.`);
 });
 
-canvas.addEventListener("mousemove", (event) => {
-  if (!drawing) return;
-  const p = getCanvasPoint(event);
-  paintMask(p.x, p.y);
+prevBtn.addEventListener("click", async () => {
+  if (currentPage <= 1) return;
+  currentPage -= 1;
+  await loadPage(currentPage);
 });
 
-window.addEventListener("mouseup", () => {
-  drawing = false;
+nextBtn.addEventListener("click", async () => {
+  if (currentPage >= totalPages) return;
+  currentPage += 1;
+  await loadPage(currentPage);
+});
+
+saveBtn.addEventListener("click", async () => {
+  if (!docId || edits.size === 0) return;
+
+  const payload = {
+    doc_id: docId,
+    edits: Array.from(edits.entries()).map(([key, text]) => {
+      const [page, span_id] = key.split(":").map(Number);
+      return { page, span_id, text };
+    }),
+  };
+
+  setStatus("Applying edits to PDF...");
+  try {
+    const res = await fetch("/api/pdf/save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Save failed");
+
+    setStatus("Edits saved. You can now download the updated PDF.");
+  } catch (err) {
+    setStatus(`Error: ${err.message}`);
+  }
 });
 
 downloadBtn.addEventListener("click", () => {
-  if (!maskImageData || !originalImageData) return;
+  if (!docId) return;
+  window.location.href = `/api/pdf/download/${docId}`;
+});
 
-  applyMaskAndRender();
-  canvas.toBlob(
-    (blob) => {
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = "background-removed.png";
-      a.click();
-      URL.revokeObjectURL(a.href);
-    },
-    "image/png",
-    1.0,
-  );
+window.addEventListener("resize", () => {
+  if (docId && pageImage.src) {
+    overlay.style.width = `${pageImage.clientWidth}px`;
+    overlay.style.height = `${pageImage.clientHeight}px`;
+    renderBoxes();
+  }
 });
