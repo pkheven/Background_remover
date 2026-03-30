@@ -1,14 +1,14 @@
-# Self-hosted Background Remover
+# Self-hosted PDF Text Editor
 
-This project is a local web app for high-quality background removal with manual touch-up controls.
+This project is a local web app for editing text in uploaded PDF files while trying to preserve each text block's original style.
 
 ## Features
 
-- Upload any image and remove the background locally with `rembg`.
-- Manual cleanup with brush tools:
-  - **Erase**: remove remaining background pixels.
-  - **Restore**: bring back foreground areas if over-removed.
-- Download as **full-resolution PNG** (lossless, transparent, max quality).
+- Upload a PDF from your own machine.
+- Browse pages with next / previous controls.
+- Click detected text blocks and edit their content.
+- Save edits back into the PDF using original size/color and best-effort original font reuse.
+- Download a high-quality edited PDF copy.
 
 ## Run locally
 
@@ -21,7 +21,8 @@ python app.py
 
 Then open <http://localhost:8000>.
 
-## Notes
+## Notes / limitations
 
-- On first run, model weights may be downloaded once.
-- Editing is done on a full-resolution alpha mask, so export quality matches the original dimensions.
+- Font matching is best-effort. If the original embedded font cannot be reused directly, the editor falls back to Helvetica for that edited block.
+- Editing works on detected text spans. Complex PDFs with outlines/scanned text may not expose editable spans.
+- The saved output is generated from the original PDF and exports at original PDF quality.
